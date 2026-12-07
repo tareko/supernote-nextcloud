@@ -800,14 +800,24 @@ router.post('/admin/accounts/:id/password', adminAuth, (req, res) => {
 const SUMMARY_COLS = ['fileId', 'name', 'uniqueIdentifier', 'parentUniqueIdentifier', 'content', 'sourcePath', 'dataSource',
   'sourceType', 'isSummaryGroup', 'description', 'tags', 'metadata', 'commentStr', 'commentHandwriteName', 'handwriteInnerName',
   'handwriteMD5', 'creationTime', 'lastModifiedTime', 'createTime', 'updateTime', 'author'];
+function tabletUniqueIdentifier(r) {
+  if (!String(r.unique_identifier || '').startsWith('auto:')) return r.unique_identifier;
+  try {
+    let m = r.metadata ? JSON.parse(r.metadata) : null;
+    while (typeof m === 'string') m = JSON.parse(m);
+    return (m && m.unique_identifier) ? String(m.unique_identifier) : r.unique_identifier;
+  } catch { return r.unique_identifier; }
+}
 function summaryVO(r) {
   return {
     id: r.id, fileId: r.file_id || '', name: r.name, userId: String(r.user_id),
-    uniqueIdentifier: r.unique_identifier, parentUniqueIdentifier: r.parent_unique_identifier,
+    uniqueIdentifier: tabletUniqueIdentifier(r), parentUniqueIdentifier: r.parent_unique_identifier,
     content: r.content, sourcePath: r.source_path, dataSource: r.data_source, sourceType: r.source_type,
     isSummaryGroup: r.is_summary_group, description: r.description, tags: r.tags, metadata: r.metadata,
     commentStr: r.comment_str, commentHandwriteName: r.comment_handwrite_name, handwriteInnerName: r.handwrite_inner_name,
-    handwriteMD5: Number(r.handwrite_md5) || 0, creationTime: r.creation_time, lastModifiedTime: r.last_modified_time,
+    // the tablet matches digests by the handwriting .mark's md5: a hex string, never a number
+    handwriteMD5: r.handwrite_md5 || '',
+    creationTime: r.creation_time, lastModifiedTime: r.last_modified_time,
     createTime: r.create_time, updateTime: r.update_time, author: r.author, isDeleted: r.is_deleted,
   };
 }
