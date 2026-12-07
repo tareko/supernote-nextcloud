@@ -187,12 +187,17 @@ async function move(email, from, to) {
   const src = tenantPath(email, from);
   const dst = tenantPath(email, to);
   await mkdirs(email, dst.slice(0, dst.lastIndexOf('/')));
-  // RFC 4918: Destination is a URI-reference — Nextcloud insists on the
-  // percent-encoded absolute path (a decoded path with spaces gets 403)
-  const dest = new URL('/' + enc(dst), ctx.http.defaults.baseURL);
+  // RFC 4918 Destination: percent-encoded absolute path rooted at the DAV
+  // base. It must include the baseURL path (/remote.php/dav/files/<user>) —
+  // a bare "/<path>" is rejected by Sabre as outside /remote.php/dav/.
+  const basePath = (() => {
+    try { return new URL(ctx.http.defaults.baseURL).pathname.replace(/\/$/, ''); }
+    catch { return ''; }
+  })();
+  const destination = (basePath === '/' ? '' : basePath) + '/' + enc(dst);
   const r = await ctx.http.request({
     method: 'MOVE', url: '/' + enc(src),
-    headers: { Destination: dest.pathname, Overwrite: 'F' },
+    headers: { Destination: destination, Overwrite: 'F' },
   });
   if (r.status !== 404 && r.status >= 400) {
     throw new Error(`MOVE ${src} -> ${dst}: ${r.status}`);
