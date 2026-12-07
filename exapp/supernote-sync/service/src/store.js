@@ -100,6 +100,41 @@ CREATE TABLE IF NOT EXISTS task (
   all_sort       INTEGER NOT NULL DEFAULT 0,
   all_sort_completed INTEGER NOT NULL DEFAULT 0
 );
+-- Digest ("summary") entities: keywords/titles/stars/handwriting comments
+-- the tablet extracts from notes; groups are summaries with is_summary_group.
+CREATE TABLE IF NOT EXISTS summary (
+  id                       TEXT PRIMARY KEY,
+  user_id                  INTEGER NOT NULL,
+  file_id                  TEXT,
+  name                     TEXT NOT NULL DEFAULT '',
+  unique_identifier        TEXT NOT NULL,
+  parent_unique_identifier TEXT NOT NULL DEFAULT '',
+  content                  TEXT NOT NULL DEFAULT '',
+  source_path              TEXT NOT NULL DEFAULT '',
+  data_source              TEXT NOT NULL DEFAULT '',
+  source_type              INTEGER,
+  is_summary_group         TEXT NOT NULL DEFAULT 'N',
+  description              TEXT NOT NULL DEFAULT '',
+  tags                     TEXT NOT NULL DEFAULT '',
+  metadata                 TEXT NOT NULL DEFAULT '',
+  comment_str              TEXT NOT NULL DEFAULT '',
+  comment_handwrite_name   TEXT NOT NULL DEFAULT '',
+  handwrite_inner_name     TEXT NOT NULL DEFAULT '',
+  handwrite_md5            TEXT NOT NULL DEFAULT '',
+  creation_time            INTEGER NOT NULL DEFAULT 0,
+  last_modified_time       INTEGER NOT NULL DEFAULT 0,
+  create_time              TEXT NOT NULL DEFAULT '',
+  update_time              TEXT NOT NULL DEFAULT '',
+  author                   TEXT NOT NULL DEFAULT '',
+  is_deleted               TEXT NOT NULL DEFAULT 'N'
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_summary_unique ON summary(user_id, unique_identifier);
+CREATE TABLE IF NOT EXISTS summary_tag (
+  id        TEXT PRIMARY KEY,
+  user_id   INTEGER NOT NULL,
+  name      TEXT NOT NULL,
+  is_deleted TEXT NOT NULL DEFAULT 'N'
+);
 CREATE TABLE IF NOT EXISTS login_fail (
   email         TEXT PRIMARY KEY,
   count         INTEGER NOT NULL,
@@ -204,6 +239,28 @@ const q = {
   getTask: db.prepare('SELECT * FROM task WHERE user_id = ? AND task_id = ?'),
   getTaskAny: db.prepare('SELECT * FROM task WHERE task_id = ?'),
   deleteTask: db.prepare("UPDATE task SET is_deleted = 'Y', last_modified = ? WHERE user_id = ? AND task_id = ?"),
+  // digests
+  upsertSummary: db.prepare(
+    `INSERT INTO summary (id,user_id,file_id,name,unique_identifier,parent_unique_identifier,content,source_path,data_source,source_type,
+       is_summary_group,description,tags,metadata,comment_str,comment_handwrite_name,handwrite_inner_name,handwrite_md5,
+       creation_time,last_modified_time,create_time,update_time,author,is_deleted)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     ON CONFLICT(id) DO UPDATE SET file_id=excluded.file_id, name=excluded.name, parent_unique_identifier=excluded.parent_unique_identifier,
+       content=excluded.content, source_path=excluded.source_path, data_source=excluded.data_source, source_type=excluded.source_type,
+       description=excluded.description, tags=excluded.tags, metadata=excluded.metadata, comment_str=excluded.comment_str,
+       comment_handwrite_name=excluded.comment_handwrite_name, handwrite_inner_name=excluded.handwrite_inner_name,
+       handwrite_md5=excluded.handwrite_md5, last_modified_time=excluded.last_modified_time, update_time=excluded.update_time,
+       author=excluded.author, is_deleted=excluded.is_deleted`),
+  getSummary: db.prepare('SELECT * FROM summary WHERE user_id = ? AND id = ?'),
+  getSummaryAny: db.prepare('SELECT * FROM summary WHERE id = ?'),
+  getSummaryByUnique: db.prepare("SELECT * FROM summary WHERE user_id = ? AND unique_identifier = ?"),
+  listSummaries: db.prepare("SELECT * FROM summary WHERE user_id = ? AND is_deleted = 'N' ORDER BY last_modified_time DESC LIMIT ? OFFSET ?"),
+  countSummaries: db.prepare("SELECT COUNT(*) AS c FROM summary WHERE user_id = ? AND is_deleted = 'N'"),
+  deleteSummary: db.prepare("UPDATE summary SET is_deleted = 'Y', last_modified_time = ? WHERE user_id = ? AND id = ?"),
+  listTags: db.prepare("SELECT * FROM summary_tag WHERE user_id = ? AND is_deleted = 'N' ORDER BY name"),
+  getTag: db.prepare('SELECT * FROM summary_tag WHERE user_id = ? AND id = ?'),
+  upsertTag: db.prepare("INSERT INTO summary_tag (id,user_id,name) VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name"),
+  deleteTag: db.prepare("UPDATE summary_tag SET is_deleted = 'Y' WHERE user_id = ? AND id = ?"),
   insertOp: db.prepare('INSERT INTO op (user_id, type, payload, created_at) VALUES (?,?,?,?)'),
   pruneOps: db.prepare('DELETE FROM op WHERE created_at < ?'),
 

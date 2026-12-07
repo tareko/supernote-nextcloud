@@ -32,6 +32,8 @@ serving the web UI on its own hostname.
   space. The app mints a filesystem-scoped app token for that user (revocable
   under Settings → Security); nobody's login password is involved
 - **Recycle bin / to-do sync**: deleted items are restorable, tasks sync
+- **Digest / summary sync**: keywords, titles, stars and handwritten comments the
+  tablet extracts from notes (groups, tags, digest op polling over socket.io)
 
 ## Quick start (local test stack)
 

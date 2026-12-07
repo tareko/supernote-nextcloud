@@ -361,6 +361,35 @@ catch-all — transient (only during the ~7 min after the restart, from one
 client), consistent with the ExApp proxy re-registering; the tablet's own
 requests arrived with the correct path.
 
+### 4.2e Digests ("summaries") + the digest / to-do socket polls — implemented (2026-12-07)
+
+With files and to-dos flowing, the tablet's next error was **"Digest sync
+failed"**. Nothing showed up as `[unimplemented]`: the service had the
+`summary` REST routes but (a) no handler for the device's socket poll
+`42["digest"]` (the vendor server answers `42["digest","{…DIGEST-SYN…}"]`;
+same for `42["to-do"]`), and (b) `add/summary` only registered the
+handwriting `.mark` blob — it never stored the digest entity nor returned
+its `id`. Now implemented, contracts = `AddSummaryDTO` / `UpdateSummaryDTO`
+/ `SummaryVO`:
+
+```
+POST  /api/file/add/summary          digest entity (upsert by id|uniqueIdentifier) AND the .mark blob
+PUT  /api/file/update/summary        {id, …fields}
+DELETE /api/file/delete/summary      {id}                       (soft delete)
+POST  /api/file/query/summary        {page,size,parentUniqueIdentifier,ids} → SummaryPage (summaryDOList; groups excluded)
+POST  /api/file/query/summary/id     {ids}
+POST  /api/file/query/summary/group  groups (summaries with isSummaryGroup "Y")
+POST  /api/file/{add,update}/summary/group, DELETE /api/file/delete/summary/group
+GET   /api/file/query/summary/tag → {summaryTagDOList}; add/update/delete summary/tag
+socket: "digest" / "to-do" polls answered with the pending DIGEST-SYN / TASK-SYN
+        envelope (empty data when nothing is pending); device DIGEST-SYN ops
+        (ADD/UPDATE/DELETE with the entity fields) applied via `applyDigestOp`.
+```
+Tables `summary` (+ unique index on (user_id, unique_identifier)),
+`summary_tag`. Tests: `node test/digest_test.js` (REST + the two socket
+polls over a real websocket); the Linux client's own calls:
+`cargo run -p sncloud --example digest_probe`.
+
 ### 4.3 socket.io layer — verified against the REAL Manta (cleartext pcap, 2026-08-25)
 
 Server library is **netty-socketio (corundum) 2.0.3**. It serves BOTH engine.io v3
@@ -610,7 +639,7 @@ into verified ones before writing a single line of the Nextcloud app.
     AES-GCM-encrypted app passwords; sqlite state in `supernote-sync-data`
     volume. Deployed in production as image `supernote-sync:1.1.0` behind
     `<gateway-host>` (device gateway, `/api` + `/socket.io` → service).
-  - `app/` (PHP, NC 28–36): admin + personal settings panels; personal OCS
+  - `app/` (PHP, NC 28–34): admin + personal settings panels; personal OCS
     API (`/ocs/v2.php/apps/supernote_sync/api/v1/personal`) mints
     filesystem-scoped app tokens and links device accounts to NC users.
   - `PROTOCOL.md` §4.2b documents the three endpoints discovered only via
@@ -618,6 +647,6 @@ into verified ones before writing a single line of the Nextcloud app.
 - Production deployment (example): NC fpm + host nginx;
   vhost `<gateway-host>` (Let's Encrypt) → `127.0.0.1:19080`; service on the
   `nextcloud` docker network (`http://supernote-sync:19080` for the app's
-  status fetch). Credentials (JWT_SECRET, ADMIN_TOKEN,
-  NC_STORAGE_PASSWORD, CRED_KEY) live in the container environment — never in
-  the repository.
+  status fetch). Credentials (JWT_SECRET,
+  ADMIN_TOKEN, NC_STORAGE_PASSWORD, CRED_KEY) belong in the container
+  environment — never in the repository.

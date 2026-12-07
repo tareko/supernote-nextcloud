@@ -95,9 +95,9 @@ function loginCommon(req, res, { equipment = '1', loginMethod = '1' } = {}) {
   const { account, password, timestamp } = req.body || {};
   const email = String(account || '').trim().toLowerCase();
   const acc = store.q.getAccountByEmail.get(email);
-  if (!acc) return res.json(ERR('E0002', 'Account does not exist'));
-  if (acc.is_normal !== 'Y') return res.json(ERR('E0003', 'Account disabled'));
-  if (!loginAllowed(email)) return res.json(ERR('E0020', 'Too many failed attempts, try later'));
+  if (!acc) { res.json(ERR('E0002', 'Account does not exist')); return null; }
+  if (acc.is_normal !== 'Y') { res.json(ERR('E0003', 'Account disabled')); return null; }
+  if (!loginAllowed(email)) { res.json(ERR('E0020', 'Too many failed attempts, try later')); return null; }
 
   const nonceRow = store.q.getNonce.get(nonceKey(acc.email, String(timestamp)));
   // device sends sha256(md5(plaintext) + randomCode) — nonce is one-time
@@ -105,7 +105,7 @@ function loginCommon(req, res, { equipment = '1', loginMethod = '1' } = {}) {
   if (!ok) {
     recordLoginFail(email);
     console.warn(`[login] password mismatch for ${acc.email} (nonce=${nonceRow ? 'hit' : 'miss'})`);
-    return res.json(ERR('E0019', 'Password error'));
+    res.json(ERR('E0019', 'Password error')); return null;
   }
   store.q.delNonce.run(nonceKey(acc.email, String(timestamp)));
   clearLoginFails(email);
@@ -594,9 +594,37 @@ router.post('/api/file/3/files/upload/finish', auth, uploadFinish);
 // ============================================================
 
 router.post('/api/file/query/summary/group', auth, (req, res) => {
-  res.json(OK({
-    totalRecords: 0, totalPages: 1, currentPage: 1, pageSize: 0, summaryDOList: [],
-  }));
+  const groups = store.q.listSummaries.all(req.user.userId, 100000, 0).filter((r) => r.is_summary_group === 'Y');
+  summaryPage(req, res, groups);
+});
+function writeSummaryGroup(req, res) {
+  const b = req.body || {};
+  const uid = req.user.userId;
+  // same ownership guard as /add/summary: an id from another account must not
+  // reach the ON CONFLICT(id) upsert below
+  const foreign = b.id ? store.q.getSummaryAny.get(String(b.id)) : null;
+  if (foreign && foreign.user_id !== uid) return res.json(ERR('E0403', 'id belongs to another account'));
+  const unique = String(b.uniqueIdentifier || b.id || store.snowflakeId());
+  const existing = store.q.getSummaryByUnique.get(uid, unique) || (b.id ? store.q.getSummary.get(uid, String(b.id)) : null);
+  const r = storeSummary(uid, { ...b, uniqueIdentifier: unique, name: b.name ?? b.title ?? '', isSummaryGroup: 'Y' }, existing);
+  res.json(OK({ equipmentNo: b.equipmentNo || null, id: r.id, uniqueIdentifier: r.unique_identifier }));
+}
+router.post('/api/file/add/summary/group', auth, writeSummaryGroup);
+router.put('/api/file/update/summary/group', auth, (req, res) => {
+  const existing = store.q.getSummary.get(req.user.userId, String(req.body?.id));
+  if (!existing) return res.json(ERR('E0404', `no such group: ${req.body?.id}`));
+  storeSummary(req.user.userId, { ...req.body, isSummaryGroup: 'Y' }, existing);
+  res.json(OK({ id: existing.id }));
+});
+router.delete('/api/file/delete/summary/group', auth, (req, res) => {
+  store.q.deleteSummary.run(Date.now(), req.user.userId, String(req.body?.id || ''));
+  res.json(OK({ id: req.body?.id }));
+});
+router.post('/api/file/download/summary', auth, (req, res) => {
+  const r = store.q.getSummary.get(req.user.userId, String(req.body?.id));
+  const f = r && r.file_id ? store.q.getFile.get(req.user.userId, r.file_id) : (r ? store.q.getByPath.get(req.user.userId, r.comment_handwrite_name) : null);
+  if (!f) return res.json(ERR('E0404', 'no file for this summary'));
+  res.json(OK({ id: r.id, fileId: f.id, path_display: f.path, content_hash: f.content_hash, size: f.size }));
 });
 
 router.post('/api/file/schedule/task/all', auth, (req, res) => {
@@ -701,32 +729,163 @@ router.post('/admin/accounts/:id/password', adminAuth, (req, res) => {
 // summary after uploading content. Finalize: match the uploaded blob in
 // pending_upload by name and create the file row so list_folder/query_v3 see
 // it on subsequent syncs.
-router.post('/api/file/add/summary', auth, (req, res) => {
-  const { commentHandwriteName, handwriteInnerName, fileName, path: p, equipmentNo, creationTime } = req.body || {};
-  const name = fileName || commentHandwriteName || handwriteInnerName || null;
-  if (!name) return res.json(OK({ equipmentNo: equipmentNo || null, entriesVO: null }));
-  const uid = req.user.userId;
-
-  // find the just-uploaded blob: same leaf name anywhere under this account
-  const pend = store.db.prepare(
-    'SELECT * FROM pending_upload WHERE user_id = ? AND rel_path LIKE ? ORDER BY created_at DESC LIMIT 1'
-  ).get(uid, '%/' + name) || store.q.getPendingUpload.get(uid, name);
-
-  let rel = p ? resolveUploadPath(p, fileName) : null;
-  if (!rel && pend) rel = pend.rel_path;
-  if (!rel) rel = name; // root-level .mark summaries arrive pathless
-
-  const clean = String(rel).replace(/^\//, '').replace(/\/$/, '');
-  store.upsertDirTree(uid, clean.split('/').slice(0, -1));
-  const existing = store.q.getByPath.get(uid, clean);
-  const ts = creationTime ? Number(creationTime) : now();
-  if (existing) {
-    store.q.touchFile.run(pend ? pend.size : existing.size, pend ? pend.md5 : existing.content_hash, ts, 0, uid, existing.id);
-    return res.json(OK({ equipmentNo: equipmentNo || null, entriesVO: { id: existing.id, path_display: existing.path } }));
+// ---- digests ("summaries"): keywords / titles / stars / handwriting comments
+// Contract = com.ratta's AddSummaryDTO / UpdateSummaryDTO / SummaryVO.
+const SUMMARY_COLS = ['fileId', 'name', 'uniqueIdentifier', 'parentUniqueIdentifier', 'content', 'sourcePath', 'dataSource',
+  'sourceType', 'isSummaryGroup', 'description', 'tags', 'metadata', 'commentStr', 'commentHandwriteName', 'handwriteInnerName',
+  'handwriteMD5', 'creationTime', 'lastModifiedTime', 'createTime', 'updateTime', 'author'];
+function summaryVO(r) {
+  return {
+    id: r.id, fileId: r.file_id || '', name: r.name, userId: String(r.user_id),
+    uniqueIdentifier: r.unique_identifier, parentUniqueIdentifier: r.parent_unique_identifier,
+    content: r.content, sourcePath: r.source_path, dataSource: r.data_source, sourceType: r.source_type,
+    isSummaryGroup: r.is_summary_group, description: r.description, tags: r.tags, metadata: r.metadata,
+    commentStr: r.comment_str, commentHandwriteName: r.comment_handwrite_name, handwriteInnerName: r.handwrite_inner_name,
+    handwriteMD5: Number(r.handwrite_md5) || 0, creationTime: r.creation_time, lastModifiedTime: r.last_modified_time,
+    createTime: r.create_time, updateTime: r.update_time, author: r.author, isDeleted: r.is_deleted,
+  };
+}
+/** Insert or update a digest entity from a camelCase body (REST DTO or socket op). */
+function storeSummary(userId, b, existing) {
+  const now = Date.now();
+  const id = existing ? existing.id : String(b.id || store.snowflakeId());
+  const unique = String(b.uniqueIdentifier ?? (existing ? existing.unique_identifier : ''));
+  if (!unique) return null;
+  const createTime = num(b.createTime, existing ? existing.creation_time : now);
+  const row = [
+    id, userId, b.fileId ?? (existing ? existing.file_id : null), String(b.name ?? (existing ? existing.name : '')),
+    unique, String(b.parentUniqueIdentifier ?? (existing ? existing.parent_unique_identifier : '')),
+    String(b.content ?? (existing ? existing.content : '')), String(b.sourcePath ?? (existing ? existing.source_path : '')),
+    String(b.dataSource ?? (existing ? existing.data_source : '')),
+    b.sourceType === undefined || b.sourceType === null || b.sourceType === '' ? (existing ? existing.source_type : null) : Number(b.sourceType),
+    flag(b.isSummaryGroup, existing ? existing.is_summary_group : 'N'), String(b.description ?? (existing ? existing.description : '')),
+    String(b.tags ?? (existing ? existing.tags : '')), typeof b.metadata === 'string' ? b.metadata : JSON.stringify(b.metadata ?? (existing ? existing.metadata : '')),
+    String(b.commentStr ?? (existing ? existing.comment_str : '')), String(b.commentHandwriteName ?? (existing ? existing.comment_handwrite_name : '')),
+    String(b.handwriteInnerName ?? (existing ? existing.handwrite_inner_name : '')), String(b.handwriteMD5 ?? (existing ? existing.handwrite_md5 : '')),
+    num(b.creationTime, createTime), num(b.lastModifiedTime, now),
+    String(b.createTime ?? (existing ? existing.create_time : String(now))), String(now),
+    String(b.author ?? (existing ? existing.author : '')), flag(b.isDeleted, 'N'),
+  ];
+  store.q.upsertSummary.run(...row);
+  return store.q.getSummary.get(userId, id);
+}
+/** Digest op from the device's socket channel (DIGEST-SYN data items). */
+function applyDigestOp(userId, equipmentNo, op) {
+  const t = String(op.messageType || '').toUpperCase();
+  const byUnique = op.uniqueIdentifier ? store.q.getSummaryByUnique.get(userId, String(op.uniqueIdentifier)) : null;
+  const existing = (op.id && store.q.getSummary.get(userId, String(op.id))) || byUnique;
+  if (t === 'DELETE') {
+    if (existing) { store.q.deleteSummary.run(Date.now(), userId, existing.id); push.pushTyped(userId, 'DIGEST-SYN', [{ ...op, id: existing.id }], equipmentNo); }
+    return;
   }
-  const id = store.insertFileSafe(store.snowflakeId(), uid, null, clean.split('/').pop(), clean, 0,
-    pend ? pend.size : 0, pend ? pend.md5 : '', ts);
-  res.json(OK({ equipmentNo: equipmentNo || null, entriesVO: { id, path_display: clean } }));
+  if (t !== 'ADD' && t !== 'UPDATE' && t !== 'MODIFY') return;
+  const r = storeSummary(userId, op, existing);
+  if (r) push.pushTyped(userId, 'DIGEST-SYN', [{ ...op, id: r.id, uniqueIdentifier: r.unique_identifier }], equipmentNo);
+}
+
+router.post('/api/file/add/summary', auth, (req, res) => {
+  const b = req.body || {};
+  const { commentHandwriteName, handwriteInnerName, fileName, path: p, equipmentNo } = b;
+  const uid = req.user.userId;
+  // (1) the digest entity, when the body carries digest fields
+  let id = null;
+  if (b.uniqueIdentifier || b.content !== undefined || b.parentUniqueIdentifier) {
+    const foreign = b.id ? store.q.getSummaryAny.get(String(b.id)) : null;
+    if (foreign && foreign.user_id !== uid) return res.json(ERR('E0403', 'id belongs to another account'));
+    const existing = (b.id && store.q.getSummary.get(uid, String(b.id))) || (b.uniqueIdentifier ? store.q.getSummaryByUnique.get(uid, String(b.uniqueIdentifier)) : null);
+    const r = storeSummary(uid, b, existing);
+    id = r ? r.id : null;
+    push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: existing ? 'UPDATE' : 'ADD', id, uniqueIdentifier: r ? r.unique_identifier : '' }], equipmentNo || null);
+  }
+  // (2) the handwriting-comment blob (.mark) the tablet uploaded just before
+  const name = fileName || commentHandwriteName || handwriteInnerName || null;
+  let entriesVO = null;
+  if (name) {
+    const pend = store.db.prepare('SELECT * FROM pending_upload WHERE user_id = ? AND rel_path LIKE ? ORDER BY created_at DESC LIMIT 1')
+      .get(uid, '%/' + name) || store.q.getPendingUpload.get(uid, name);
+    let rel = p ? resolveUploadPath(p, fileName) : null;
+    if (!rel && pend) rel = pend.rel_path;
+    if (!rel) rel = name;
+    const clean = String(rel).replace(/^\/+/, '').replace(/\/+$/, '');
+    store.upsertDirTree(uid, clean.split('/').slice(0, -1));
+    const existing = store.q.getByPath.get(uid, clean);
+    const ts = num(b.creationTime, now());
+    let fileId;
+    if (existing) {
+      store.q.touchFile.run(pend ? pend.size : existing.size, pend ? pend.md5 : existing.content_hash, ts, 0, uid, existing.id);
+      fileId = existing.id;
+    } else {
+      fileId = store.insertFileSafe(store.snowflakeId(), uid, null, clean.split('/').pop(), clean, 0, pend ? pend.size : 0, pend ? pend.md5 : '', ts);
+    }
+    entriesVO = { id: fileId, path_display: clean };
+    if (id) {
+      const r = store.q.getSummary.get(uid, id);
+      if (r && !r.file_id) storeSummary(uid, { fileId }, r);
+    }
+  }
+  const r = id ? store.q.getSummary.get(uid, id) : null;
+  res.json(OK({ equipmentNo: equipmentNo || null, id, entriesVO: entriesVO || (r ? summaryVO(r) : null) }));
+});
+
+router.put('/api/file/update/summary', auth, (req, res) => {
+  const b = req.body || {};
+  const uid = req.user.userId;
+  const existing = b.id ? store.q.getSummary.get(uid, String(b.id)) : (b.uniqueIdentifier ? store.q.getSummaryByUnique.get(uid, String(b.uniqueIdentifier)) : null);
+  if (!existing) return res.json(ERR('E0404', `no such summary: ${b.id}`));
+  const r = storeSummary(uid, b, existing);
+  push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: 'UPDATE', id: r.id, uniqueIdentifier: r.unique_identifier }], b.equipmentNo || null);
+  res.json(OK({ equipmentNo: b.equipmentNo || null, id: r.id }));
+});
+
+router.delete('/api/file/delete/summary', auth, (req, res) => {
+  const { id, equipmentNo } = req.body || {};
+  const uid = req.user.userId;
+  const existing = id ? store.q.getSummary.get(uid, String(id)) : null;
+  if (!existing) return res.json(ERR('E0404', `no such summary: ${id}`));
+  store.q.deleteSummary.run(Date.now(), uid, existing.id);
+  push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: 'DELETE', id: existing.id, uniqueIdentifier: existing.unique_identifier }], equipmentNo || null);
+  res.json(OK({ equipmentNo: equipmentNo || null, id: existing.id }));
+});
+
+function summaryPage(req, res, rows) {
+  const page = Math.max(1, num(req.body?.page, 1));
+  const size = Math.max(0, num(req.body?.size, 0));
+  const totalRecords = rows.length;
+  const totalPages = size ? Math.max(1, Math.ceil(totalRecords / size)) : 1;
+  const slice = size ? rows.slice((page - 1) * size, page * size) : rows;
+  res.json(OK({ totalRecords, totalPages, currentPage: page, pageSize: size, summaryDOList: slice.map(summaryVO), summaryInfoVOList: [] }));
+}
+router.post('/api/file/query/summary', auth, (req, res) => {
+  const uid = req.user.userId;
+  const parent = req.body?.parentUniqueIdentifier;
+  const all = store.q.listSummaries.all(uid, 100000, 0)
+    .filter((r) => r.is_summary_group !== 'Y')                       // groups: query/summary/group
+    .filter((r) => !parent || r.parent_unique_identifier === String(parent));
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+  const rows = ids.length ? all.filter((r) => ids.includes(r.id)) : all;
+  summaryPage(req, res, rows);
+});
+router.post('/api/file/query/summary/id', auth, (req, res) => {
+  const uid = req.user.userId;
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids.map(String) : [];
+  const rows = ids.map((i) => store.q.getSummary.get(uid, i)).filter(Boolean);
+  summaryPage(req, res, rows);
+});
+router.get('/api/file/query/summary/tag', auth, (req, res) => {
+  res.json(OK({ summaryTagDOList: store.q.listTags.all(req.user.userId).map((t) => ({ id: t.id, name: t.name })) }));
+});
+router.post('/api/file/add/summary/tag', auth, (req, res) => {
+  const id = store.snowflakeId();
+  store.q.upsertTag.run(id, req.user.userId, String(req.body?.name || ''));
+  res.json(OK({ id }));
+});
+router.put('/api/file/update/summary/tag', auth, (req, res) => {
+  store.q.upsertTag.run(String(req.body?.id), req.user.userId, String(req.body?.name || ''));
+  res.json(OK({ id: req.body?.id }));
+});
+router.delete('/api/file/delete/summary/tag', auth, (req, res) => {
+  store.q.deleteTag.run(req.user.userId, String(req.body?.id || ''));
+  res.json(OK({ id: req.body?.id }));
 });
 
 // catch-all for any other /api/* the device probes: success envelope.
@@ -934,4 +1093,4 @@ router.use((err, req, res, next) => {
   res.status(500).json(ERR('E0500', 'internal error'));
 });
 
-module.exports = { router, auth, baseOf };
+module.exports = { router, auth, baseOf, applyDigestOp, summaryVO };

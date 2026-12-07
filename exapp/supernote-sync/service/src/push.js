@@ -168,6 +168,25 @@ function start(httpServer) {
     }, cfg.pingIntervalMs);
 
     // Device -> server file ops / notifications.
+    // Vendor polls: the device emits "to-do" / "digest" and the server answers
+    // 42["to-do","{…TASK-SYN…}"] / 42["digest","{…DIGEST-SYN…}"] with the
+    // pending ops for this user (none → an empty data list).
+    const pendingOps = (type, since) => store.db.prepare(
+      'SELECT payload FROM op WHERE user_id = ? AND type = ? AND created_at >= ? ORDER BY created_at DESC LIMIT 50').all(userId, type, since)
+      .map((r) => JSON.parse(r.payload)).reverse();
+    let digestCursor = Date.now();
+    socket.on('digest', () => {
+      const msgs = pendingOps('DIGEST-SYN', digestCursor);
+      digestCursor = Date.now();
+      socket.emit('digest', JSON.stringify(msgs.length ? msgs[msgs.length - 1] : { code: '200', timestamp: Date.now(), msgType: 'DIGEST-SYN', data: [] }));
+    });
+    let todoCursor = Date.now();
+    socket.on('to-do', () => {
+      const msgs = pendingOps('TASK-SYN', todoCursor);
+      todoCursor = Date.now();
+      socket.emit('to-do', JSON.stringify(msgs.length ? msgs[msgs.length - 1] : { code: '200', timestamp: Date.now(), msgType: 'TASK-SYN', data: [] }));
+    });
+
     socket.on('ServerMessage', (msg) => {
       let m = msg;
       try { m = typeof msg === 'string' ? JSON.parse(msg) : msg; } catch {}
@@ -203,19 +222,35 @@ function start(httpServer) {
  * locally (created/edited/deleted) so the server can persist + broadcast.
  * Shape: {code, timestamp, msgType:"FILE-SYN", data:[{messageType:"MODIFYFILE"|...}]}
  */
+/** Device → server digest op (ADD/UPDATE/DELETE with the entity fields). */
+function onDeviceDigestOp(userId, equipmentNo, op) {
+  const api = require('./api');
+  if (typeof api.applyDigestOp === 'function') api.applyDigestOp(userId, equipmentNo, op);
+}
+
+/** Device → server to-do op (QUERY/SORT are notifications; writes went via REST). */
+function onDeviceTaskOp(userId, equipmentNo, op) {
+  if (op.messageType === 'QUERY' || op.messageType === 'SORT') {
+    // the device asks for the current state of a list/task: nothing to store
+    return;
+  }
+}
+
 function handleDeviceMessage(userId, equipmentNo, m) {
   if (!m || !Array.isArray(m.data)) return;
   for (const op of m.data) {
     try {
-      onDeviceOp(userId, equipmentNo, op);
+      onDeviceOp(userId, equipmentNo, op, m.msgType);
     } catch (e) {
       console.error('[socket] op failed:', e.message);
     }
   }
 }
 
-function onDeviceOp(userId, equipmentNo, op) {
+function onDeviceOp(userId, equipmentNo, op, msgType) {
   const mt = op.messageType;
+  if (msgType === 'DIGEST-SYN') { onDeviceDigestOp(userId, equipmentNo, op); return; }
+  if (msgType === 'TASK-SYN') { onDeviceTaskOp(userId, equipmentNo, op); return; }
   if (mt === 'STARTSYNC' || mt === 'QUERY' || mt === 'SORT' || mt === 'WAITING') return;
   if (mt === 'ADDFILE' || mt === 'MODIFYFILE' || mt === 'COPYFILE' || mt === 'MOVEFILE') {
     // file bytes already uploaded via /api/oss/upload; the op carries the metadata
