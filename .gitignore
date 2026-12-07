@@ -1,0 +1,27 @@
+# ---- credentials / runtime state — NEVER commit ----
+.env
+*.env
+!.env.example
+.prod-secrets
+*.db
+*.db-wal
+*.db-shm
+service/data/
+**/certificates/
+
+# ---- dependencies / builds ----
+node_modules/
+__pycache__/
+*.pyc
+*.o
+*.so
+dist/
+build/
+
+# ---- local scratch ----
+*.log
+*.pcap
+*.html
+tmp/
+.DS_Store
+*~

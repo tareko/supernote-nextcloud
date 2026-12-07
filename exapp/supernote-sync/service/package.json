@@ -1,0 +1,22 @@
+{
+  "name": "supernote-sync-service",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Supernote Manta Private Cloud protocol server backed by Nextcloud storage (ExApp service)",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "axios": "^1.7.2",
+    "better-sqlite3": "^11.0.0",
+    "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^2.2.0",
+    "socket.io": "2.5.0"
+  }
+}

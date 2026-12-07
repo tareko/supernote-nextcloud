@@ -1,0 +1,39 @@
+<?xml version="1.0"?>
+<info xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	  xsi:noNamespaceSchemaLocation="https://apps.nextcloud.com/schema/apps/info.xsd">
+	<id>supernote_sync</id>
+	<name>Supernote Sync</name>
+	<summary>Supernote Manta Private Cloud server backed by Nextcloud storage</summary>
+	<description>Lets a Supernote Manta sync to this Nextcloud instance as its Private Cloud. The protocol runs in the companion container (service/); synced notes appear in the storage user's "Supernote" folder in Nextcloud Files. Unofficial project, not affiliated with or endorsed by Ratta/Supernote.</description>
+	<version>1.0.0</version>
+	<licence>AGPL-3.0-or-later</licence>
+	<author>Glia</author>
+	<namespace>SupernoteSync</namespace>
+	<category>files</category>
+	<website>https://project.glia.org</website>
+	<!-- TODO before store submission: point <bugs> at the real issue tracker -->
+	<bugs>https://project.glia.org</bugs>
+	<dependencies>
+		<php min-version="8.1"/>
+		<nextcloud min-version="28" max-version="36"/>
+	</dependencies>
+	<!-- TODO before store submission: publish the companion Docker image and
+	     declare it here, e.g.
+	<external-app>
+		<docker-install>
+			<registry>docker.io</registry>
+			<image>glia/supernote-sync</image>
+			<image-tag>1.0.0</image-tag>
+		</docker-install>
+		<scopes>
+			<value>FILES</value>
+		</scopes>
+	</external-app>
+	-->
+	<settings>
+		<admin>OCA\SupernoteSync\Settings\Admin</admin>
+		<admin-section>OCA\SupernoteSync\Settings\Section</admin-section>
+		<personal>OCA\SupernoteSync\Settings\Personal</personal>
+		<personal-section>OCA\SupernoteSync\Settings\Section</personal-section>
+	</settings>
+</info>
