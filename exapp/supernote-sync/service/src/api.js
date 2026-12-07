@@ -335,9 +335,25 @@ router.post('/api/file/2/files/create_folder_v2', auth, (req, res) => {
 });
 
 // summary/hash -> empty list (device digests; we don't persist yet)
+// Change-detection list the tablet reconciles against: EVERY live digest
+// must be in it — an empty list is read as "deleted on the cloud" and the
+// tablet removes its local digests (this happened once: 2026-12-07).
 router.post('/api/file/query/summary/hash', auth, (req, res) => {
+  const uid = req.user.userId;
+  const all = store.q.listSummaries.all(uid, 100000, 0);
+  const page = Math.max(1, num(req.body?.page, 1));
+  const size = Math.max(0, num(req.body?.size, 0));
+  const slice = size ? all.slice((page - 1) * size, page * size) : all;
   res.json(OK({
-    totalRecords: 0, totalPages: 1, currentPage: 1, pageSize: 0, summaryInfoVOList: [],
+    totalRecords: all.length,
+    totalPages: size ? Math.max(1, Math.ceil(all.length / size)) : 1,
+    currentPage: page, pageSize: size,
+    summaryInfoVOList: slice.map((r) => ({
+      id: r.id, userId: String(r.user_id),
+      md5Hash: crypto.createHash('md5').update(String(r.content || '')).digest('hex'),
+      handwriteMd5: r.handwrite_md5 || '', commentHandwriteName: r.comment_handwrite_name || '',
+      lastModifiedTime: r.last_modified_time, metadataMap: {},
+    })),
   }));
 });
 
@@ -656,11 +672,25 @@ router.delete('/api/file/delete/summary/group', auth, (req, res) => {
   store.q.deleteSummary.run(Date.now(), req.user.userId, String(req.body?.id || ''));
   res.json(OK({ id: req.body?.id }));
 });
+// Handwriting comments: the digest's .mark bytes, through the same signed
+// URL scheme as download_v3 (the tablet restores a digest with this).
 router.post('/api/file/download/summary', auth, (req, res) => {
-  const r = store.q.getSummary.get(req.user.userId, String(req.body?.id));
-  const f = r && r.file_id ? store.q.getFile.get(req.user.userId, r.file_id) : (r ? store.q.getByPath.get(req.user.userId, r.comment_handwrite_name) : null);
-  if (!f) return res.json(ERR('E0404', 'no file for this summary'));
-  res.json(OK({ id: r.id, fileId: f.id, path_display: f.path, content_hash: f.content_hash, size: f.size }));
+  const { equipmentNo } = req.body || {};
+  const r = findSummary(req.user.userId, { id: req.body?.id, uniqueIdentifier: req.body?.uniqueIdentifier });
+  const f = r ? (r.file_id ? store.q.getFile.get(req.user.userId, r.file_id) : null)
+      || (r.comment_handwrite_name ? store.q.getByPath.get(req.user.userId, r.comment_handwrite_name) : null) : null;
+  if (!f) return res.json(ERR('E0404', 'no file for this summary', { equipmentNo, id: null, url: null }));
+  const ts = now();
+  const nonce = uuid();
+  const b64path = Buffer.from('/' + f.path, 'utf8').toString('base64');
+  const sig = generateSignature(b64path, ts, nonce, 1);
+  store.q.putSignedUrl.run(nonce, req.user.userId, f.path, 'download', now());
+  const url = `${baseOf(req)}/api/oss/download?path=${b64path}&signature=${sig}&timestamp=${ts}&nonce=${nonce}&pathId=1`;
+  res.json(OK({
+    equipmentNo, id: f.id, summaryId: r.id, url, name: f.name,
+    path_display: f.path, content_hash: f.content_hash, size: f.size,
+    isPdf: false, isNote: false, _downloadable: true,
+  }));
 });
 
 router.post('/api/file/schedule/task/all', auth, (req, res) => {
