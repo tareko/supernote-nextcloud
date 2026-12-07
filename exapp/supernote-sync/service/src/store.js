@@ -121,6 +121,7 @@ CREATE TABLE IF NOT EXISTS summary (
   comment_handwrite_name   TEXT NOT NULL DEFAULT '',
   handwrite_inner_name     TEXT NOT NULL DEFAULT '',
   handwrite_md5            TEXT NOT NULL DEFAULT '',
+  md5_hash                 TEXT NOT NULL DEFAULT '',
   creation_time            INTEGER NOT NULL DEFAULT 0,
   last_modified_time       INTEGER NOT NULL DEFAULT 0,
   create_time              TEXT NOT NULL DEFAULT '',
@@ -166,6 +167,7 @@ for (const col of ['nc_user TEXT', 'nc_pass_enc TEXT', 'nc_path TEXT']) {
   catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
 }
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_account_nc_user ON account(nc_user) WHERE nc_user IS NOT NULL;');
+try { db.exec('ALTER TABLE summary ADD COLUMN md5_hash TEXT NOT NULL DEFAULT ""'); } catch (e) { if (!/duplicate column/i.test(String(e.message))) throw e; }
 
 // ---- helpers ----
 function snowflakeId() {
@@ -242,14 +244,14 @@ const q = {
   // digests
   upsertSummary: db.prepare(
     `INSERT INTO summary (id,user_id,file_id,name,unique_identifier,parent_unique_identifier,content,source_path,data_source,source_type,
-       is_summary_group,description,tags,metadata,comment_str,comment_handwrite_name,handwrite_inner_name,handwrite_md5,
+       is_summary_group,description,tags,metadata,comment_str,comment_handwrite_name,handwrite_inner_name,handwrite_md5,md5_hash,
        creation_time,last_modified_time,create_time,update_time,author,is_deleted)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(id) DO UPDATE SET file_id=excluded.file_id, name=excluded.name, parent_unique_identifier=excluded.parent_unique_identifier,
        content=excluded.content, source_path=excluded.source_path, data_source=excluded.data_source, source_type=excluded.source_type,
        description=excluded.description, tags=excluded.tags, metadata=excluded.metadata, comment_str=excluded.comment_str,
        comment_handwrite_name=excluded.comment_handwrite_name, handwrite_inner_name=excluded.handwrite_inner_name,
-       handwrite_md5=excluded.handwrite_md5, last_modified_time=excluded.last_modified_time, update_time=excluded.update_time,
+       handwrite_md5=excluded.handwrite_md5, md5_hash=excluded.md5_hash, last_modified_time=excluded.last_modified_time, update_time=excluded.update_time,
        author=excluded.author, is_deleted=excluded.is_deleted`),
   getSummary: db.prepare('SELECT * FROM summary WHERE user_id = ? AND id = ?'),
   getSummaryAny: db.prepare('SELECT * FROM summary WHERE id = ?'),

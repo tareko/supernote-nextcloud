@@ -809,16 +809,23 @@ function tabletUniqueIdentifier(r) {
   } catch { return r.unique_identifier; }
 }
 function summaryVO(r) {
+  // Types mirror the vendor's SummaryDO as the tablet's Gson model expects
+  // them: Long ids, Date fields as epoch-millis numbers (a numeric STRING
+  // fails Gson's Date adapter and the whole response is rejected).
+  const numOrNull = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
   return {
-    id: r.id, fileId: r.file_id || '', name: r.name, userId: String(r.user_id),
+    id: numOrNull(r.id), fileId: numOrNull(r.file_id), name: r.name, userId: numOrNull(r.user_id),
     uniqueIdentifier: tabletUniqueIdentifier(r), parentUniqueIdentifier: r.parent_unique_identifier,
     content: r.content, sourcePath: r.source_path, dataSource: r.data_source, sourceType: r.source_type,
-    isSummaryGroup: r.is_summary_group, description: r.description, tags: r.tags, metadata: r.metadata,
+    isSummaryGroup: r.is_summary_group, description: r.description, tags: r.tags,
+    md5Hash: r.md5_hash || crypto.createHash('md5').update(String(r.content || '')).digest('hex'),
+    metadata: r.metadata,
     commentStr: r.comment_str, commentHandwriteName: r.comment_handwrite_name, handwriteInnerName: r.handwrite_inner_name,
     // the tablet matches digests by the handwriting .mark's md5: a hex string, never a number
     handwriteMD5: r.handwrite_md5 || '',
-    creationTime: r.creation_time, lastModifiedTime: r.last_modified_time,
-    createTime: r.create_time, updateTime: r.update_time, author: r.author, isDeleted: r.is_deleted,
+    creationTime: numOrNull(r.creation_time), lastModifiedTime: numOrNull(r.last_modified_time),
+    createTime: numOrNull(r.create_time), updateTime: numOrNull(r.update_time),
+    author: r.author, isDeleted: r.is_deleted,
   };
 }
 /** Insert or update a digest entity from a camelCase body (REST DTO or socket op). */
@@ -845,6 +852,7 @@ function storeSummary(userId, b, existing) {
     String(b.tags ?? (existing ? existing.tags : '')), typeof b.metadata === 'string' ? b.metadata : JSON.stringify(b.metadata ?? (existing ? existing.metadata : '')),
     String(b.commentStr ?? (existing ? existing.comment_str : '')), String(b.commentHandwriteName ?? (existing ? existing.comment_handwrite_name : '')),
     String(b.handwriteInnerName ?? (existing ? existing.handwrite_inner_name : '')), String(b.handwriteMD5 ?? (existing ? existing.handwrite_md5 : '')),
+    String(b.md5Hash ?? (existing ? existing.md5_hash : '')),
     num(b.creationTime, createTime), num(b.lastModifiedTime, now),
     String(b.createTime ?? (existing ? existing.create_time : String(now))), String(now),
     String(b.author ?? (existing ? existing.author : '')), flag(b.isDeleted, 'N'),
