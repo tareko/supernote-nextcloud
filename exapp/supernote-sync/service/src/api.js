@@ -33,6 +33,42 @@ const upload = multer({
 const router = express.Router();
 router.use(express.json({ limit: '50mb' }));
 
+// Minimal access log (method, path without query, status, duration). Query
+// strings are dropped: signed URLs carry tokens/signatures. Set QUIET=1 to
+// silence it.
+const SENSITIVE_KEY = /^(password|pass|passwordmd5|password_md5|token|x-access-token|accesstoken|refreshtoken|sign|random|code|secret|authorization|apikey|api_key)$/i;
+
+/** Deep-copy a body with credential-bearing keys replaced by "***". */
+function maskValue(v, depth = 0) {
+  if (depth > 5) return '***';
+  if (Array.isArray(v)) return v.slice(0, 20).map((x) => maskValue(x, depth + 1));
+  if (v && typeof v === 'object') {
+    const out = {};
+    for (const [k, val] of Object.entries(v)) out[k] = SENSITIVE_KEY.test(k) ? '***' : maskValue(val, depth + 1);
+    return out;
+  }
+  return v;
+}
+
+/** JSON for logs with credentials masked (never throws, bounded length). */
+function maskBody(body, max = 220) {
+  if (!body || typeof body !== 'object') return '';
+  try { return JSON.stringify(maskValue(body)).slice(0, max); } catch { return ''; }
+}
+
+if (!process.env.QUIET) {
+  router.use((req, res, next) => {
+    const t0 = Date.now();
+    res.on('finish', () => {
+      const path = String(req.originalUrl || req.url).split('?')[0];
+      const body = req.method === 'POST' && /\/(login|summary|schedule|move|delete|recycle)/.test(path)
+        ? ' ' + maskBody(req.body) : '';
+      console.log(`[access] ${req.method} ${path} ${res.statusCode} ${Date.now() - t0}ms${body}`);
+    });
+    next();
+  });
+}
+
 const OK = (extra = {}) => ({ success: true, errorCode: null, errorMsg: null, ...extra });
 const ERR = (errorCode, errorMsg, extra = {}) => ({ success: false, errorCode, errorMsg, ...extra });
 
@@ -1081,7 +1117,8 @@ router.post('/api/file/recycle/delete', auth, asyncH(async (req, res) => {
 }));
 
 router.use('/api', (req, res) => {
-  console.warn(`[unimplemented] ${req.method} ${req.originalUrl} -> OK({}) (body ${(JSON.stringify(req.body) || '').slice(0, 200)})`);
+  const safePath = String(req.originalUrl || req.url).split('?')[0];
+  console.warn(`[unimplemented] ${req.method} ${safePath} -> OK({}) (body ${maskBody(req.body, 200)})`);
   res.json(OK({}));
 });
 

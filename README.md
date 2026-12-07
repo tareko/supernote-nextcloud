@@ -32,6 +32,10 @@ serving the web UI on its own hostname.
   space. The app mints a filesystem-scoped app token for that user (revocable
   under Settings → Security); nobody's login password is involved
 - **Recycle bin / to-do sync**: deleted items are restorable, tasks sync
+- **Masked logging**: an access log (method, path, status, timing) that drops
+  query strings — signed URLs carry tokens — and redacts credential fields by
+  key (`password`, `token`, `sign`, `code`, …) at any nesting depth. `QUIET=1`
+  disables it.
 - **Digest / summary sync**: keywords, titles, stars and handwritten comments the
   tablet extracts from notes (groups, tags, digest op polling over socket.io)
 
