@@ -785,8 +785,15 @@ function summaryVO(r) {
 function storeSummary(userId, b, existing) {
   const now = Date.now();
   const id = existing ? existing.id : String(b.id || store.snowflakeId());
-  const unique = String(b.uniqueIdentifier ?? (existing ? existing.unique_identifier : ''));
-  if (!unique) return null;
+  // The tablet's AddSummaryDTO carries no uniqueIdentifier: derive a stable
+  // one from the fields that identify the digest across re-syncs.
+  const autoKey = 'auto:' + crypto.createHash('sha1').update([
+    b.sourcePath ?? (existing ? existing.source_path : ''),
+    b.commentHandwriteName ?? (existing ? existing.comment_handwrite_name : ''),
+    b.creationTime ?? (existing ? existing.creation_time : ''),
+    b.content ?? (existing ? existing.content : ''),
+  ].map((x) => String(x)).join('\u0001')).digest('hex').slice(0, 32);
+  const unique = String(b.uniqueIdentifier || b.id || (existing ? existing.unique_identifier : '') || autoKey);
   const createTime = num(b.createTime, existing ? existing.creation_time : now);
   const row = [
     id, userId, b.fileId ?? (existing ? existing.file_id : null), String(b.name ?? (existing ? existing.name : '')),
@@ -805,11 +812,22 @@ function storeSummary(userId, b, existing) {
   store.q.upsertSummary.run(...row);
   return store.q.getSummary.get(userId, id);
 }
+/** Resolve the entity a write refers to: id, uniqueIdentifier, the comment's .mark name, or the derived key. */
+function findSummary(uid, b) {
+  if (b.id) { const r = store.q.getSummary.get(uid, String(b.id)); if (r) return r; }
+  if (b.uniqueIdentifier) { const r = store.q.getSummaryByUnique.get(uid, String(b.uniqueIdentifier)); if (r) return r; }
+  if (b.commentHandwriteName) {
+    const r = store.db.prepare("SELECT * FROM summary WHERE user_id = ? AND comment_handwrite_name = ? AND is_deleted = 'N' ORDER BY last_modified_time DESC LIMIT 1").get(uid, String(b.commentHandwriteName));
+    if (r) return r;
+  }
+  const key = 'auto:' + crypto.createHash('sha1').update([b.sourcePath || '', b.commentHandwriteName || '', String(b.creationTime ?? ''), String(b.content ?? '')].join('\u0001')).digest('hex').slice(0, 32);
+  return store.q.getSummaryByUnique.get(uid, key) || null;
+}
+
 /** Digest op from the device's socket channel (DIGEST-SYN data items). */
 function applyDigestOp(userId, equipmentNo, op) {
   const t = String(op.messageType || '').toUpperCase();
-  const byUnique = op.uniqueIdentifier ? store.q.getSummaryByUnique.get(userId, String(op.uniqueIdentifier)) : null;
-  const existing = (op.id && store.q.getSummary.get(userId, String(op.id))) || byUnique;
+  const existing = findSummary(userId, op);
   if (t === 'DELETE') {
     if (existing) { store.q.deleteSummary.run(Date.now(), userId, existing.id); push.pushTyped(userId, 'DIGEST-SYN', [{ ...op, id: existing.id }], equipmentNo); }
     return;
@@ -828,7 +846,7 @@ router.post('/api/file/add/summary', auth, (req, res) => {
   if (b.uniqueIdentifier || b.content !== undefined || b.parentUniqueIdentifier) {
     const foreign = b.id ? store.q.getSummaryAny.get(String(b.id)) : null;
     if (foreign && foreign.user_id !== uid) return res.json(ERR('E0403', 'id belongs to another account'));
-    const existing = (b.id && store.q.getSummary.get(uid, String(b.id))) || (b.uniqueIdentifier ? store.q.getSummaryByUnique.get(uid, String(b.uniqueIdentifier)) : null);
+    const existing = findSummary(uid, b);
     const r = storeSummary(uid, b, existing);
     id = r ? r.id : null;
     push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: existing ? 'UPDATE' : 'ADD', id, uniqueIdentifier: r ? r.unique_identifier : '' }], equipmentNo || null);
@@ -866,7 +884,7 @@ router.post('/api/file/add/summary', auth, (req, res) => {
 router.put('/api/file/update/summary', auth, (req, res) => {
   const b = req.body || {};
   const uid = req.user.userId;
-  const existing = b.id ? store.q.getSummary.get(uid, String(b.id)) : (b.uniqueIdentifier ? store.q.getSummaryByUnique.get(uid, String(b.uniqueIdentifier)) : null);
+  const existing = findSummary(uid, b);
   if (!existing) return res.json(ERR('E0404', `no such summary: ${b.id}`));
   const r = storeSummary(uid, b, existing);
   push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: 'UPDATE', id: r.id, uniqueIdentifier: r.unique_identifier }], b.equipmentNo || null);
@@ -874,10 +892,13 @@ router.put('/api/file/update/summary', auth, (req, res) => {
 });
 
 router.delete('/api/file/delete/summary', auth, (req, res) => {
-  const { id, equipmentNo } = req.body || {};
+  const b = req.body || {};
+  const { equipmentNo } = b;
   const uid = req.user.userId;
-  const existing = id ? store.q.getSummary.get(uid, String(id)) : null;
-  if (!existing) return res.json(ERR('E0404', `no such summary: ${id}`));
+  // resolve by id, uniqueIdentifier, the .mark name or the derived auto key —
+  // delete DTOs are as id-poor as the add DTO
+  const existing = findSummary(uid, b);
+  if (!existing) return res.json(ERR('E0404', `no such summary: ${b.id || b.uniqueIdentifier || b.commentHandwriteName || ''}`));
   store.q.deleteSummary.run(Date.now(), uid, existing.id);
   push.pushTyped(uid, 'DIGEST-SYN', [{ messageType: 'DELETE', id: existing.id, uniqueIdentifier: existing.unique_identifier }], equipmentNo || null);
   res.json(OK({ equipmentNo: equipmentNo || null, id: existing.id }));
